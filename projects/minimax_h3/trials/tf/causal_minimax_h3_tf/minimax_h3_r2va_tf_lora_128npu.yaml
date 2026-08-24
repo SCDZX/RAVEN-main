@@ -1,0 +1,202 @@
+entry:
+  module: engines.diffusion_finetuning
+  class_name: DiffusionFinetuning
+
+logging:
+  plugins: []
+
+engine:
+  training_steps: 10000
+  ga_steps: 1
+  up_size:
+    train: 8
+  log_interval: 40
+  progress_log_interval: 1
+  save_start_step: 200
+  save_interval: 200
+  # Fast smoke checkpoint for verifying DCP save/export before the 200-step cadence.
+  save_extra_steps: [2]
+  val_interval: 0
+  save_before_train: false
+  resume: auto
+  seed: 20260823
+  clip_grad_norm: 1.0
+
+distributed:
+  up_size: [8]
+  timeout_minutes: 120
+  hccl_connect_timeout: 7200
+  hccl_exec_timeout: 7200
+
+persistence:
+  proj_name: causal_minimax_h3_tf
+  exp_name: minimax_h3_r2va_tf_lora_128npu
+  output_dir: /mnt/bn/video-driven-avatar-vfm-nsfv41-hl/users/duanzixuan/H3/RAVEN/runs
+  checkpoint:
+    async: false
+    keep_latest_k: 3
+    handlers:
+      models.backbone:
+        module: common.plugin.trainable_checkpoint
+        class_name: TrainableModelHandler
+  plugins:
+    - module: common.plugin.export
+      class_name: ExportPlugin
+      key: models.backbone
+      content: peft
+      format: safetensors
+      keep_latest_k: 5
+
+data:
+  module: projects.minimax_h3.data.causal_r2va_latent
+  class_name: CausalR2VALatentDataset
+  num_workers: 2
+  prefetch_factor: 2
+  pin_memory: false
+  strict: true
+  args:
+    manifest_path: /mnt/bn/video-driven-avatar-vfm-nsfv41-hl/users/duanzixuan/data/down/latent-data-new/r2va_tf_manifest.jsonl
+    max_packed_rows: 200000
+    max_samples_per_batch: 16
+    sync_group_size: 1
+    sink: 1
+    window_size: 2
+    bucket_temperature: 0.5
+    max_longest_probability: 0.30
+    min_sampled_latent_t: 22
+    required_frame_rows: 390
+    length_buckets:
+      - {min_latent_t: 22, max_latent_t: 37, weight: 0.10}
+      - {min_latent_t: 42, max_latent_t: 57, weight: 0.20}
+      - {min_latent_t: 62, max_latent_t: 77, weight: 0.20}
+      - {min_latent_t: 82, max_latent_t: 97, weight: 0.20}
+      - {min_latent_t: 102, max_latent_t: 102, weight: 0.30}
+
+meta_model:
+  module: projects.minimax_h3.meta_models.causal_minimax_h3_tf
+  class_name: CausalMiniMaxH3TF
+  audio_loss_weight: 1.0
+
+diffusion:
+  training_timesteps:
+    module: projects.minimax_h3.modeling.training_timesteps
+    class_name: PairedLogitNormalTrainingTimesteps
+    args:
+      T: 1.0
+      loc: 0.0
+      scale: 1.0
+      shift: 12.0
+      audio_shift: 3.0
+      clamp_min: 0.001
+      clamp_max: 0.999
+  sampling_timesteps:
+    module: common.diffusion.timestep.sampling.trailing
+    class_name: TrailingSamplingTimesteps
+    args:
+      T: 1.0
+      num_sampling_steps: 4
+      shift: 12.0
+  audio_sampling_timesteps:
+    module: common.diffusion.timestep.sampling.trailing
+    class_name: TrailingSamplingTimesteps
+    args:
+      T: 1.0
+      num_sampling_steps: 4
+      shift: 3.0
+  schedule:
+    module: common.diffusion.schedule.lerp
+    class_name: LinearInterpolationSchedule
+    args:
+      T: 1.0
+      pred_type: x_0
+  sampler:
+    module: common.diffusion.sampler.consistency
+    class_name: ConsistencySampler
+    args: {}
+
+models:
+  backbone:
+    module: projects.minimax_h3.modeling.build
+    class_name: MiniMaxH3CausalX0DiTSP
+    meta_init: true
+    args:
+      __inherit__: projects/minimax_h3/configs/dit.yaml
+    runtime:
+      training: true
+      param_dtype: bfloat16
+      plugins:
+        - module: common.plugin.gradient_checkpointing
+          class_name: NativeGradientCheckpointing
+          enabled: true
+          gc_start_idx: 0
+          gc_step: 1
+        - module: common.plugin.autocast
+          class_name: AutocastNoGradWrapper
+          grad_enabled: true
+          autocast:
+            enabled: true
+            dtype: bfloat16
+    placement:
+      # The trunk LoRA storage is BF16. The FP32 placement plugin pre-shards the
+      # six FP32 boundary modules and their LoRA leaves with an FP32 policy.
+      weight_dtype: bfloat16
+      fsdp:
+        wrap_modules: [CausalMiniMaxH3DiTBlock]
+        param_dtype: bfloat16
+        reduce_dtype: float32
+        cast_forward_inputs: false
+        cpu_offload: false
+        shard_size: 16
+        weight_dtype_scope: trainable
+      plugins:
+        - module: common.plugin.dcp_weights
+          class_name: ShardedDCPWeights
+          path: /mnt/bn/video-driven-avatar-vfm-nsfv41-hl/users/duanzixuan/model/MiniMax-H3/Ref2VA/transformer/raven_fsdp16.dcp
+          key_map:
+            - {src: '^base_model\.model\.', tgt: ''}
+            - {src: '\.base_layer(?=\.(weight|bias)$)', tgt: ''}
+          allow_missing:
+            - '\.lora_[AB]\.'
+        - module: projects.minimax_h3.modeling.fp32_placement
+          class_name: MiniMaxH3FP32ModulePlacement
+    adapter:
+      r: 128
+      lora_alpha: 128
+      seed: 20260823
+      autocast_adapter_dtype: false
+      target_modules:
+        - qkv_proj
+        - out_proj
+        - fc1
+        - fc2
+        - linear
+        - condition_proj
+        - video_patch_proj
+        - audio_patch_proj
+        - video_out
+        - audio_out
+        - proj_in
+        - proj_out
+      custom_module_mapping:
+        - source:
+            module: projects.minimax_h3.modeling.transformer.model
+            class_name: _Linear
+          target:
+            module: projects.minimax_h3.modeling.lora
+            class_name: MiniMaxH3LoraLinear
+    optimizer:
+      - module: torch.optim
+        class_name: AdamW
+        args:
+          lr: 1.0e-5
+          weight_decay: 0.0
+          betas: [0.9, 0.99]
+          eps: 1.0e-8
+          fused: true
+        lr_scheduler:
+          module: common.lr_scheduler.cosine
+          class_name: CosineLRScheduler
+          args:
+            warmup_t: 200
+            t_max: 10000
+            min_lr: 1.0e-6

@@ -1,0 +1,21 @@
+export NNODES=2
+export NODE_RANK=0
+export NPROC_PER_NODE=16
+export MAX_PACKED_ROWS=200000
+export MAX_SAMPLES_PER_BATCH=16
+export MASTER_ADDR=[2605:340:cd51:4900:9298:5eb5:8b28:443a]
+export MASTER_PORT=10231
+export TRAIN_PORT=10232
+export RDZV_ID=r2va_tf_32npu_20260824_1422 \
+export HCCL_IF_IP=2605:340:cd51:4900:9298:5eb5:8b28:443a \
+export HCCL_SOCKET_IFNAME=eth0 \
+export GLOO_SOCKET_IFNAME=eth0 \
+export DCP_AUTO_PREPARE=1 \
+export DCP_BUILD_NPROC=16 \
+export DCP_WAIT_SECONDS=7200 \
+export OUTPUT_DIR=/mnt/bn/video-driven-avatar-vfm-nsfv41-hl/users/duanzixuan/H3/RAVEN/runs \
+export EXP_NAME=r2va_tf_lora_bf16_32npu_200k \
+export TRAINING_STEPS=200000 \
+export SAVE_INTERVAL=200 \
+export RDZV_DEBUG=1 \
+bash scripts/ascend/run_h3_r2va_tf_32npu.sh
